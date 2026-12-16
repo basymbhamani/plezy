@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import com.edde746.plezy.car.CarSurfaceBridge
 import com.edde746.plezy.exoplayer.supportedMpvSpdifCodecs
 import com.edde746.plezy.shared.PlayerChannelBinding
 import com.edde746.plezy.shared.PlayerDebugLog
@@ -148,9 +149,22 @@ open class MpvPlayerPlugin(
     }
   }
 
+  /**
+   * Forwards the head unit's Android Auto surface to whichever video core this
+   * plugin owns; see [MpvPlayerCore.onCarSurfaceChanged]. The audio-only
+   * instance never registers.
+   */
+  private val carSurfaceListener = CarSurfaceBridge.CarSurfaceListener { surface, width, height ->
+    runOnMain { playerCore?.onCarSurfaceChanged(surface, width, height) }
+  }
+
   override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
     applicationContext = binding.applicationContext
     binding.applicationContext.registerComponentCallbacks(memoryCallbacks)
+    // The head unit's surface can arrive (or go) while every activity is
+    // stopped, so this subscribes on the engine, not the activity. The
+    // audio-only instance has no video to retarget.
+    if (!audioOnly) CarSurfaceBridge.addListener(carSurfaceListener)
     channels.attach(binding)
   }
 
@@ -158,6 +172,7 @@ open class MpvPlayerPlugin(
     // Engine detach is terminal for both video and audio plugin instances.
     // Dispose before detaching channels so no native work can publish into a
     // dead messenger.
+    if (!audioOnly) CarSurfaceBridge.removeListener(carSurfaceListener)
     binding.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
     disposeCoreForTeardown()
     activity = null

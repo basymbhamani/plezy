@@ -17,6 +17,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
 
+    <!-- Android Auto (phone projection): the CarAppService surface permissions.
+         The library is dormant on every other form factor. -->
+    <uses-permission android:name="androidx.car.app.MAP_TEMPLATES"/>
+    <uses-permission android:name="androidx.car.app.NAVIGATION_TEMPLATES"/>
+    <uses-permission android:name="androidx.car.app.ACCESS_SURFACE"/>
+
     <!-- Explicitly remove media permissions that media_kit may add -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" tools:node="remove" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" tools:node="remove" />
@@ -43,6 +49,14 @@
         <!-- Driver-distraction state on Android Automotive OS. Optional: the platform library is
              absent on every other form factor, and CarRestrictionsMonitor falls back silently. -->
         <uses-library android:name="android.car" android:required="false" />
+        <!-- Android Auto (phone projection) app identity: the template declaration the head unit
+             reads when listing the app, and the car-API level the CarAppService screen targets. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+        <meta-data
+            android:name="androidx.car.app.minCarApiLevel"
+            android:value="7" />
         <!-- The activity itself has no launcher entry: the launcher components are the aliases
              below, so the app icon can be switched by enabling one alias and disabling the rest.
              Deep links stay here so they resolve whichever alias is enabled.
@@ -560,6 +574,17 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+        <!-- Android Auto (phone projection) entry point. The POI category is what earns a
+             drawable surface on current head units; PlezyCarScreen spends it on the video. -->
+        <service
+            android:name=".car.PlezyCarAppService"
+            android:label="Plezy"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="androidx.car.app.CarAppService" />
+                <category android:name="androidx.car.app.category.POI" />
+            </intent-filter>
+        </service>
         <!-- Setting this stops FlutterLoader from appending its half-of-RAM default after
              PlezyActivity's shell args, where it would override the low-RAM cap. PlezyActivity
              always passes the per-device value; this one applies only if another engine

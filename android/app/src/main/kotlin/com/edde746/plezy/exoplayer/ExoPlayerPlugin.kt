@@ -2,6 +2,7 @@ package com.edde746.plezy.exoplayer
 
 import android.app.Activity
 import android.util.Log
+import com.edde746.plezy.car.CarSurfaceBridge
 import com.edde746.plezy.libass.media.AssHandler
 import com.edde746.plezy.mpv.MpvPlayerCore
 import com.edde746.plezy.mpv.completeMpvPropertyNotInitialized
@@ -154,11 +155,31 @@ class ExoPlayerPlugin :
 
   override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
     channels.attach(binding)
+    // The head unit's surface can arrive (or go) while every activity is
+    // stopped, so this subscribes on the engine, not the activity.
+    CarSurfaceBridge.addListener(carSurfaceListener)
   }
 
   override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+    CarSurfaceBridge.removeListener(carSurfaceListener)
     teardownSession(clearActivity = true)
     channels.detach()
+  }
+
+  /**
+   * Forwards the head unit's Android Auto surface to whichever core this
+   * plugin owns — the MPV fallback core retargets like the default backend,
+   * the ExoPlayer core takes the raw surface; see
+   * [ExoPlayerCore.setCarVideoSurface].
+   */
+  private val carSurfaceListener = CarSurfaceBridge.CarSurfaceListener { surface, width, height ->
+    runOnMain {
+      if (usingMpvFallback) {
+        mpvCore?.onCarSurfaceChanged(surface, width, height)
+      } else {
+        playerCore?.setCarVideoSurface(surface)
+      }
+    }
   }
 
   private fun teardownSession(clearActivity: Boolean) {

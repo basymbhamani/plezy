@@ -67,6 +67,15 @@ extension _VideoPlayerLifecycleMethods on VideoPlayerScreenState {
       return;
     }
 
+    // Android Auto projection: while the head unit shows Plezy's car screen,
+    // that surface is this playback's display — backgrounding the phone (a
+    // locked pocket, the launcher) must not pause it; the driver is still
+    // watching. The resume path needs no counterpart: nothing was hidden.
+    if (CarAutoService.instance.isSurfaceAttached) {
+      _recordLifecycleState('hidden', action: 'car_surface_attached');
+      return;
+    }
+
     final isTv = PlatformDetector.isTV();
     final isAutomotive = PlatformDetector.isAutomotive();
     final shouldPauseForBackground = shouldPauseVideoForBackground(

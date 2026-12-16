@@ -19,6 +19,7 @@ import android.view.ViewTreeObserver
 import com.edde746.mpv.*
 import com.edde746.plezy.NativeModuleCache
 import com.edde746.plezy.TvDetection
+import com.edde746.plezy.car.CarSurfaceBridge
 import com.edde746.plezy.exoplayer.DoviBridge
 import com.edde746.plezy.shared.AudioFocusManager
 import com.edde746.plezy.shared.DeviceQuirks
@@ -86,6 +87,15 @@ class MpvPlayerCore private constructor(
 
   companion object {
     private const val TAG = "MpvPlayerCore"
+
+    /**
+     * A GL-vo reason Plezy owns (not one of [GpuVoPolicy.REASON_*]): the
+     * Android Auto surface. [GpuVoPolicy.targetFor] routes every non-DV reason
+     * to `gpu`, which is what the head unit needs — the mediacodec plane's OSD
+     * view geometry belongs to the activity, and only the GL composite draws
+     * subtitles onto the car screen. See [onCarSurfaceChanged].
+     */
+    private const val REASON_CAR_SURFACE = "car-surface"
 
     /**
      * How long a surface destruction may hold the Android main thread for mpv
@@ -467,6 +477,21 @@ class MpvPlayerCore private constructor(
   private var nativeDisposalComplete: CountDownLatch? = null
 
   @Volatile private var pendingSurface: Surface? = null
+
+  /**
+   * The Android Auto surface the head unit's CarAppService offered, or null
+   * when the car screen is not showing Plezy. While set it outranks the
+   * activity's SurfaceView in [currentCandidateSurface]: the phone may be
+   * stopped behind the projection session, and the picture belongs on the
+   * head unit. See [onCarSurfaceChanged].
+   */
+  @Volatile private var carSurface: Surface? = null
+
+  /** [carSurface]'s pixel size, remembered on arrival so
+   * [applySurfaceSizeInternal] can tell mpv the real viewport. */
+  @Volatile private var carSurfaceWidth: Int = 0
+
+  @Volatile private var carSurfaceHeight: Int = 0
 
   @Volatile private var attachedSurface: Surface? = null
   private var placeholder: MpvPlaceholderSurface? = null
@@ -971,6 +996,9 @@ class MpvPlayerCore private constructor(
       pausedForSurfaceLoss = false
       pausedForAudioFocusLoss = false
       pendingSurface = null
+      carSurface = null
+      carSurfaceWidth = 0
+      carSurfaceHeight = 0
       attachedSurface = null
       attachedToPlaceholder = false
       hasAttachedSurface = false
@@ -1297,6 +1325,10 @@ class MpvPlayerCore private constructor(
           // Public readiness last: the collectors and the observation above
           // are what a caller acting on isInitialized depends on.
           isInitialized = true
+          // A car surface that appeared before this core existed still owns
+          // the picture; seed it before reporting ready so the first frame
+          // lands on the head unit instead of the stopped activity.
+          seedCarSurfaceIfAttached()
           PlayerDebugLog.d(TAG) { "Initialized successfully" }
           onResult(true)
         } catch (e: Throwable) {
@@ -1519,6 +1551,63 @@ class MpvPlayerCore private constructor(
     }
     if (player == null) return
     handoffDestroyedSurface("surfaceDestroyed", videoLost = true)
+  }
+
+  // Android Auto surface handoff
+
+  /**
+   * The car-side twin of [surfaceCreated]/[surfaceDestroyed]: the head unit's
+   * CarAppService offers (or reclaims) its surface independently of the
+   * activity's SurfaceView, and this is how the core learns about it — the
+   * [CarSurfaceBridge] listener registered by the plugin forwards here.
+   *
+   * While the surface is up it outranks the activity's view in
+   * [currentCandidateSurface], and [REASON_CAR_SURFACE] moves the session to
+   * the GL vo: the mediacodec plane's OSD view geometry is the activity's,
+   * and only the GL composite draws subtitles onto the car screen. mpv
+   * letterboxes the picture into the surface itself, given the surface's pixel
+   * size through `android-surface-size` (remembered here, and kept from being
+   * overwritten by the activity view's size in [rememberCurrentSurfaceSize]).
+   *
+   * The [videoOutputEpoch] bump retires in-flight refreshes exactly like the
+   * SurfaceHolder callbacks do. A surface that arrives before [player] exists
+   * is remembered and applied by [initialize]'s seed instead.
+   */
+  fun onCarSurfaceChanged(surface: Surface?, width: Int, height: Int) {
+    if (audioOnly || disposing) return
+    val next = surface?.takeIf { it.isValid }
+    if (next != null && next === carSurface && width == carSurfaceWidth && height == carSurfaceHeight) return
+    carSurface = next
+    carSurfaceWidth = if (next != null) width else 0
+    carSurfaceHeight = if (next != null) height else 0
+    if (next != null && width > 0 && height > 0) rememberSurfaceSize(width, height)
+    PlayerDebugLog.d(TAG) {
+      "Car surface ${if (next != null) "attached (${width}x$height)" else "destroyed"}"
+    }
+    setGpuVoRequirement(REASON_CAR_SURFACE, next != null)
+    videoSurfaceGeneration += 1L
+    videoOutputEpoch += 1L
+    if (player == null) {
+      PlayerDebugLog.d(TAG) { "Deferring car surface refresh until MPV init completes" }
+      return
+    }
+    refreshVideoOutput(if (next != null) "carSurfaceAvailable" else "carSurfaceDestroyed")
+  }
+
+  /**
+   * Re-applies a car surface that was already up when this core initialized:
+   * the bridge replays to subscribers, but the seed runs inside the core so
+   * every construction path — plugin init, ExoPlayer fallback, re-init —
+   * picks the picture up without the plugin having to know.
+   */
+  private fun seedCarSurfaceIfAttached() {
+    if (audioOnly) return
+    val attached = CarSurfaceBridge.currentSurface() ?: return
+    val width = CarSurfaceBridge.currentWidth()
+    val height = CarSurfaceBridge.currentHeight()
+    runOnMain {
+      if (!disposing) onCarSurfaceChanged(attached, width, height)
+    }
   }
 
   // OSD surface (the vo=mediacodec subtitle/OSD plane)
@@ -2137,13 +2226,20 @@ class MpvPlayerCore private constructor(
   }
 
   private fun rememberCurrentSurfaceSize() {
+    // The car surface's size is remembered when it arrives
+    // (onCarSurfaceChanged); the activity's view is not the picture's
+    // viewport while the head unit owns it.
+    if (carSurface != null) return
     val sv = surfaceView ?: return
     rememberSurfaceSize(sv.width, sv.height)
   }
 
   // Only callbacks publish usable surfaces. SurfaceHolder.isValid can still
   // be true inside surfaceDestroyed, after we have revoked that surface.
-  private fun currentCandidateSurface(): Surface? = pendingSurface?.takeIf { it.isValid }
+  // The Android Auto surface outranks the activity's view while the head unit
+  // shows it: the phone may be stopped behind the projection session, and the
+  // picture belongs on the car screen. See [onCarSurfaceChanged].
+  private fun currentCandidateSurface(): Surface? = carSurface?.takeIf { it.isValid } ?: pendingSurface?.takeIf { it.isValid }
 
   private fun hasAttachedRealSurface(): Boolean = hasAttachedSurface && !attachedToPlaceholder && (attachedSurface?.isValid == true)
 
@@ -2323,7 +2419,12 @@ class MpvPlayerCore private constructor(
       try {
         videoOutputMutex.withLock {
           if (!isCurrentVideoOutputEpoch(epoch)) return@withLock
-          val target = if (videoLost) placeholderSurface else currentCandidateSurface() ?: placeholderSurface
+          // Whatever surface survives the destruction owns the picture: the
+          // activity's view when it is still up, the Android Auto surface when
+          // the activity went down behind the projection session (its caller
+          // has already revoked pendingSurface), or the placeholder when none
+          // does.
+          val target = currentCandidateSurface() ?: placeholderSurface
           check(target != null && target.isValid) { "No valid MPV surface for $reason" }
           val isPlaceholder = target === placeholderSurface
           val pauseAfterRetirement = isPlaceholder && !attachedToPlaceholder
@@ -3406,6 +3507,9 @@ class MpvPlayerCore private constructor(
     overlayLayoutListener = null
 
     pendingSurface = null
+    carSurface = null
+    carSurfaceWidth = 0
+    carSurfaceHeight = 0
     placeholderSurface = null
     placeholder = null
     pausedForSurfaceLoss = false

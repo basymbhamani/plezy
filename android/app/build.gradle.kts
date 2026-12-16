@@ -504,6 +504,11 @@ dependencies {
   implementation("androidx.media3:media3-ui:$media3Version")
   implementation("androidx.media3:media3-common:$media3Version")
 
+  // Android Auto (phone projection): the CarAppService whose surface the
+  // player core retargets its video onto (com.edde746.plezy.car). Dormant on
+  // every other form factor; same 1.7.0 line the surface-based car apps ship.
+  implementation("androidx.car.app:app:1.7.0")
+
   // Cronet for HTTP/2 multiplexing + better connection management
   implementation("androidx.media3:media3-datasource-cronet:$media3Version")
   implementation("org.chromium.net:cronet-embedded:143.7445.0")

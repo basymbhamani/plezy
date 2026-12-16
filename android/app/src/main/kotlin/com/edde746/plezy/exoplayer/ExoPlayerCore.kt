@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
+import android.view.Surface
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -70,6 +71,7 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import com.edde746.mpv.MediaCodecQuery
 import com.edde746.plezy.AndroidRuntimeDiagnostics
+import com.edde746.plezy.car.CarSurfaceBridge
 import com.edde746.plezy.libass.media.AssHandler
 import com.edde746.plezy.libass.media.parser.AssSubtitleParserFactory
 import com.edde746.plezy.libass.media.widget.AssSubtitleSurfaceView
@@ -964,6 +966,11 @@ class ExoPlayerCore(private val activity: Activity) :
         }
       }
       surfaceView?.let { exoPlayer!!.setVideoSurfaceView(it) }
+      // A car surface that appeared before this core existed still owns the
+      // picture: seed it from the bridge (see setCarVideoSurface) instead of
+      // waiting for the next event, which may never come while the head unit
+      // keeps the screen up.
+      CarSurfaceBridge.currentSurface()?.let { setCarVideoSurface(it) }
 
       // Debug: Log SubtitleView child hierarchy
       subtitleView?.post {
@@ -1007,6 +1014,29 @@ class ExoPlayerCore(private val activity: Activity) :
 
     override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
       emitLog("debug", "surface", "Destroyed")
+    }
+  }
+
+  /**
+   * Android Auto surface handoff (the car-side twin of the activity's
+   * SurfaceView): while the head unit shows Plezy, its CarAppService surface
+   * is the video output, and media3's raw-surface mode takes it directly
+   * ([ExoPlayer.setVideoSurface] removes the holder callbacks, so nothing
+   * re-points the output underneath). Passing null puts the activity's
+   * SurfaceView back.
+   *
+   * Two things the MPV core — the default backend — carries to the car screen
+   * that this one cannot: letterboxing (media3 stretches a raw surface to
+   * fill it) and subtitles (the SubtitleView/libass overlays live in the
+   * activity's view tree, invisible on the head unit).
+   */
+  fun setCarVideoSurface(surface: Surface?) {
+    val exo = exoPlayer ?: return
+    if (surface != null && surface.isValid) {
+      exo.setVideoSurface(surface)
+    } else {
+      val view = surfaceView
+      if (view != null) exo.setVideoSurfaceView(view) else exo.clearVideoSurface()
     }
   }
 

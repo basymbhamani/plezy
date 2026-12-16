@@ -29,6 +29,7 @@ import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import com.edde746.mpv.MediaCodecQuery
 import com.edde746.plezy.car.CarRestrictionsMonitor
+import com.edde746.plezy.car.CarSurfaceBridge
 import com.edde746.plezy.deeplink.DeepLinkPlugin
 import com.edde746.plezy.exoplayer.ExoPlayerPlugin
 import com.edde746.plezy.mpv.MpvAudioPlayerPlugin
@@ -111,6 +112,7 @@ class PlezyActivity : FlutterActivity() {
   private val TEXT_INPUT_CHANNEL = "com.plezy/text_input"
   private val APP_EXIT_CHANNEL = "com.plezy/app_exit"
   private val CAR_RESTRICTIONS_CHANNEL = "com.plezy/car_restrictions"
+  private val CAR_AUTO_CHANNEL = "com.plezy/car_auto"
   private val ASSISTIVE_TECHNOLOGY_CHANNEL = "com.plezy/assistive_technology"
 
   // Created with the activity rather than in configureFlutterEngine, so a link
@@ -627,6 +629,10 @@ class PlezyActivity : FlutterActivity() {
     systemBarsInsetsHost?.setOnApplyWindowInsetsListener(null)
     systemBarsInsetsHost = null
     cancelPendingSystemBarsHide()
+    // The car screen may outlive this activity's engine; with the hooks gone
+    // its events simply stop reaching a dead messenger.
+    CarSurfaceBridge.onSurfaceChanged = null
+    CarSurfaceBridge.onTogglePlayPause = null
     carRestrictions?.release()
     carRestrictions = null
     carRestrictionsChannel = null
@@ -926,6 +932,25 @@ class PlezyActivity : FlutterActivity() {
         }
         else -> result.notImplemented()
       }
+    }
+
+    // Android Auto (phone projection): the CarAppService screen lives outside
+    // the engine, so its surface changes and transport taps route through the
+    // bridge into Dart (CarAutoService). The hooks are re-wired per engine and
+    // cleared with it; Dart reads isSurfaceAttached when it starts listening so
+    // a surface that appeared before the engine had its hooks is not lost.
+    val carAutoChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CAR_AUTO_CHANNEL)
+    carAutoChannel.setMethodCallHandler { call, result ->
+      when (call.method) {
+        "isSurfaceAttached" -> result.success(CarSurfaceBridge.isAttached)
+        else -> result.notImplemented()
+      }
+    }
+    CarSurfaceBridge.onSurfaceChanged = { attached ->
+      carAutoChannel.invokeMethod("onSurfaceChanged", attached)
+    }
+    CarSurfaceBridge.onTogglePlayPause = {
+      carAutoChannel.invokeMethod("togglePlayPause", null)
     }
 
     val assistiveChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ASSISTIVE_TECHNOLOGY_CHANNEL)

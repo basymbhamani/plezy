@@ -47,6 +47,7 @@ import '../providers/offline_mode_provider.dart';
 import '../providers/playback_state_provider.dart';
 import '../providers/companion_remote_provider.dart';
 import '../services/fullscreen_state_manager.dart';
+import '../services/car_auto_service.dart';
 import '../services/car_ux_restrictions_service.dart';
 import '../services/driver_distraction.dart';
 import '../services/discord_rpc_service.dart';
@@ -538,7 +539,8 @@ class VideoPlayerScreen extends StatefulWidget {
 }
 
 class VideoPlayerScreenState extends State<VideoPlayerScreen>
-    with WidgetsBindingObserver, MountedSetStateMixin, ListenableBindingsMixin {
+    with WidgetsBindingObserver, MountedSetStateMixin, ListenableBindingsMixin
+    implements CarPlaybackTarget {
   /// How close to the capture buffer's end counts as "live". A live-edge
   /// transcode starts behind the buffer's edge by tuner ingest and encoder
   /// start-up latency (10–20 s observed), so a tighter threshold would flag
@@ -1271,6 +1273,17 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     return currentPlayer.playOrPause();
   }
 
+  /// A tap anywhere on the Android Auto car screen
+  /// ([CarAutoService] routes it here). The same playback intents the on-screen
+  /// controls use, so the automotive gating, profile holds and the EOF-recovery
+  /// retry all apply unchanged.
+  @override
+  void togglePlayPauseFromCar() {
+    final currentPlayer = player;
+    if (_shuttingDown || currentPlayer == null || !_isPlayerInitialized) return;
+    _dispatchPlaybackIntent(_playOrPauseWithPlaybackIntent(currentPlayer), source: 'Android Auto');
+  }
+
   final ValueNotifier<bool> _isBuffering = ValueNotifier<bool>(false);
   final FirstFrameGate _firstFrame = FirstFrameGate();
   bool _hasFatalPlaybackError = false;
@@ -1398,6 +1411,12 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
       stopAndExit: _stopVideoAndExit,
       playerState: () => player?.state,
     );
+    // Android Auto: the head unit's car screen can drive this player's
+    // transport, and keeps playback (and the media session) alive while the
+    // phone itself is backgrounded.
+    CarAutoService.instance
+      ..ensureStarted()
+      ..setTarget(this);
     SleepTimerService().bindPlayback(
       owner: this,
       onComplete: () {
@@ -1637,6 +1656,13 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
       case AppLifecycleState.paused:
         if (_shouldSkipForPip) {
           _recordLifecycleState('paused', action: 'skipped_for_pip');
+          break;
+        }
+        // Same Android Auto exception as [_handleAppHidden]: the head unit
+        // owns the picture, so keep the media session (steering-wheel controls)
+        // and the wakelock alive while it does.
+        if (CarAutoService.instance.isSurfaceAttached) {
+          _recordLifecycleState('paused', action: 'car_surface_attached');
           break;
         }
         // We don't support background playback
@@ -2461,6 +2487,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   @override
   void dispose() {
+    CarAutoService.instance.clearTarget(this);
     PlaybackCoordinator.instance.unregisterVideoSession(
       _shutdownVideo,
       retirement: () async {

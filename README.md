@@ -147,6 +147,7 @@ sudo moss pad plezy
 - Picture-in-Picture[^pip]
 - Refresh-rate matching[^rrm]
 - External player launch (VLC, MX Player, etc.) with progress sync back[^android]
+- Android Auto head units — video with subtitles renders on the car screen while the phone keeps the session; tap zones drive play/pause and skip, the car screen prompts when nothing is playing, and the phone shows a playing-on-car handoff card[^car]
 
 ### <img src="assets/readme_icons/music.svg" height="20" alt="" align="center" /> Music
 - Music libraries — artist, album, and track browsing with square artwork
@@ -211,6 +212,7 @@ sudo moss pad plezy
 [^rt]: Real-time scrobbling on Trakt and Simkl; MyAnimeList and AniList update on completion.
 [^shelf]: Android TV / Fire TV and tvOS.
 [^links]: Android, iOS, macOS, and tvOS.
+[^car]: Android Auto head units and the Desktop Head Unit emulator; the car screen follows the phone's player session.
 
 ## plezy:// links
 

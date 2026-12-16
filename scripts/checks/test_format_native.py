@@ -7,6 +7,11 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "format_native.sh"
+# Windows: CreateProcess resolves a bare "bash" to the System32 WSL stub
+# before it searches PATH, and the WSL distro cannot run these scripts
+# (Windows path arguments, CRLF). Resolve the MSYS bash the way
+# scripts/checks/test_run_tests.py does.
+BASH = shutil.which("bash") or "/bin/bash"
 DIGEST = "a16be01dcc480aab2f55f444b620142152f66e31564b3b9376506d624c28a2ad"
 JAVA_DIAGNOSTIC = (
     "A working JDK 17+ is required for Kotlin formatting. "
@@ -14,8 +19,67 @@ JAVA_DIAGNOSTIC = (
 )
 
 
+def _msys_path(path: Path) -> str:
+    """The form MSYS bash's PATH lookup accepts: C:\\foo\\bar becomes /c/foo/bar.
+
+    A "C:/foo/bar" entry opens files but is not searched for executables, so
+    the stub dir must be converted or it loses to /usr/bin and /mingw64/bin.
+    On other platforms as_posix is already correct."""
+    posix = path.as_posix()
+    if os.name == "nt" and len(posix) > 2 and posix[1] == ":" and posix[0].isalpha():
+        return f"/{posix[0].lower()}{posix[2:]}"
+    return posix
+
+
+def _msys_tool(name: str) -> Path | None:
+    """Windows path of a tool inside the MSYS runtime, or None elsewhere.
+
+    The mount table decides where "/usr/bin/x" and "/bin/x" really live
+    (Git-for-Windows mounts /bin at <root>/usr/bin), so ask bash instead of
+    guessing from bash.exe's location.
+    """
+    if os.name != "nt":
+        return None
+    result = subprocess.run(
+        [BASH, "-c", f'cygpath -w "$(command -v {name})"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return Path(result.stdout.strip())
+
+
+# Sourced as BASH_ENV by every non-interactive bash. Git-for-Windows puts
+# /usr/bin and /mingw64/bin in front of the inherited PATH, shadowing the
+# stub dir; move them behind and put the stub dir (in the /c/... form the
+# runtime searches) in front. A nested shell already has the stub dir on its
+# PATH — run_ktlint prepends JAVA_BIN_DIR — so its order must survive: only
+# the runtime dirs are moved, never anything else.
+_BASHRC_TEMPLATE = """\
+__plezy_rc_keep=
+while IFS= read -r __plezy_rc_entry; do
+  case "$__plezy_rc_entry" in
+    ''|/bin|/bin/|/usr/bin|/usr/bin/|/mingw64/bin|/mingw64/bin/) continue ;;
+  esac
+  __plezy_rc_keep="$__plezy_rc_keep${__plezy_rc_keep:+:}$__plezy_rc_entry"
+done <<< "$(printf '%s' "$PATH" | tr ':' '\n')"
+case ":$__plezy_rc_keep:" in
+  *":__PLEZY_STUB__:"*) ;;
+  *)
+    if [ -n "$__plezy_rc_keep" ]; then
+      __plezy_rc_keep="__PLEZY_STUB__:$__plezy_rc_keep"
+    else
+      __plezy_rc_keep="__PLEZY_STUB__"
+    fi
+    ;;
+esac
+export PATH="$__plezy_rc_keep:/usr/bin:/mingw64/bin"
+unset __plezy_rc_keep __plezy_rc_entry
+"""
+
+
 def executable(path: Path, contents: str) -> Path:
-    path.write_text(contents, encoding="utf-8")
+    path.write_text(contents, encoding="utf-8", newline="\n")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return path
 
@@ -121,10 +185,30 @@ exit {status}
     def run_script(
         self, *arguments: str, env: dict[str, str] | None = None
     ) -> subprocess.CompletedProcess[str]:
+        environment = self.env if env is None else env
+        env_overrides: dict[str, str] = {}
+        if os.name == "nt":
+            # Git-for-Windows puts /usr/bin and /mingw64/bin in front of the
+            # inherited PATH, shadowing the stub dir; the rc moves them
+            # behind and puts the stub dir (in the /c/... form the runtime
+            # searches) in front. A nested shell already has the stub dir on
+            # its PATH — run_ktlint prepends JAVA_BIN_DIR — so its order must
+            # survive: only the runtime dirs are moved. Linux needs no rc:
+            # nothing prepends there and the env PATH already leads with the
+            # stub dir, so re-ordering could only disturb JAVA_BIN_DIR.
+            head = environment["PATH"].split(os.pathsep)[0]
+            stub = _msys_path(Path(head))
+            rc = self.root / "bashrc"
+            rc.write_text(
+                _BASHRC_TEMPLATE.replace("__PLEZY_STUB__", stub),
+                encoding="utf-8",
+                newline="\n",
+            )
+            env_overrides["BASH_ENV"] = str(rc)
         return subprocess.run(
-            ["/bin/bash", "scripts/format_native.sh", *arguments],
+            [BASH, "scripts/format_native.sh", *arguments],
             cwd=self.root,
-            env=self.env if env is None else env,
+            env=environment | env_overrides,
             check=False,
             capture_output=True,
             text=True,
@@ -227,7 +311,16 @@ exit {status}
             "mv": "/bin/mv",
             "rm": "/bin/rm",
         }.items():
-            (minimal / name).symlink_to(source)
+            tool = _msys_tool(name)
+            if tool is None:
+                (minimal / name).symlink_to(source)
+            elif tool.exists():
+                # Git-for-Windows resolves a native symlink's "/usr/bin/..."
+                # target against the drive root, where it dangles; copy the
+                # real binary instead.
+                shutil.copy2(tool, minimal / name)
+            else:
+                shutil.copy2(tool.with_name(tool.name + ".exe"), minimal / name)
 
         result = self.run_script("--check", env=self.env | {"PATH": str(minimal)})
 

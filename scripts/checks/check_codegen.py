@@ -10,6 +10,12 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Windows: CreateProcess resolves a bare "bash" to the System32 WSL stub
+# before it searches PATH, and the WSL distro cannot run these scripts
+# (Windows path arguments, CRLF). Resolve the MSYS bash the way
+# scripts/checks/test_run_tests.py does.
+BASH = shutil.which("bash") or "/bin/bash"
+
 EXPLICIT_GENERATED = {
     "lib/data/ducet_order.dart",
     "lib/data/hid_key_labels.dart",
@@ -117,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     registered = True
     try:
         _create_isolated_checkout(root, checkout)
-        result = subprocess.run(["bash", "scripts/codegen.sh", *arguments], cwd=checkout, check=False)
+        result = subprocess.run([BASH, "scripts/codegen.sh", *arguments], cwd=checkout, check=False)
         if result.returncode != 0:
             return result.returncode
 

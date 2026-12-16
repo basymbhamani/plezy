@@ -56,7 +56,12 @@ if [[ ! -f "$STAMP" || "$(<"$STAMP")" != "$INSTALL_ID" ]]; then
   }
   trap cleanup EXIT
   curl -fL --progress-bar -o "$TMP_TAR" "$TARBALL_URL"
-  printf '%s  %s\n' "$EXPECTED_SHA256" "$TMP_TAR" | shasum -a 256 -c -
+  # shasum ships with Perl on macOS and CI; Git-for-Windows only has sha256sum.
+  if command -v shasum >/dev/null 2>&1; then
+    printf '%s  %s\n' "$EXPECTED_SHA256" "$TMP_TAR" | shasum -a 256 -c -
+  else
+    printf '%s  %s\n' "$EXPECTED_SHA256" "$TMP_TAR" | sha256sum -c -
+  fi
   echo "[fetch_engine] extracting verified archive to $ENGINE_DIR"
   tar -xzf "$TMP_TAR" -C "$TMP_ENGINE"
   printf '%s\n' "$INSTALL_ID" > "$TMP_ENGINE/.installed"

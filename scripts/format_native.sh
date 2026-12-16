@@ -79,7 +79,12 @@ resolve_java() {
     java_diagnostic
     return 127
   fi
-  if [[ "$candidate" != /* ]]; then
+  # Git-for-Windows JAVA_HOME values are C:\... paths. MSYS bash execs them
+  # fine, but run_ktlint puts JAVA_BIN_DIR on PATH and the runtime only
+  # searches /c/... mount-form entries, so normalise before using it.
+  if [[ "$candidate" =~ ^[A-Za-z]:[\\/] ]] && has_command cygpath; then
+    candidate="$(cygpath -u "$candidate")"
+  elif [[ "$candidate" != /* ]]; then
     candidate="$PWD/$candidate"
   fi
   if ! output="$("$candidate" -version 2>&1)"; then

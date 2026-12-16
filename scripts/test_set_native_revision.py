@@ -30,6 +30,12 @@ import unittest
 from pathlib import Path
 from xml.etree import ElementTree
 
+# Windows: CreateProcess resolves a bare "bash" to the System32 WSL stub
+# before it searches PATH, and the WSL distro cannot run these scripts
+# (Windows path arguments, CRLF). Resolve the MSYS bash the way
+# scripts/checks/test_run_tests.py does.
+BASH = shutil.which("bash") or "/bin/bash"
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 SCRIPT = SCRIPT_DIR / "set_native_revision.sh"
 
@@ -271,7 +277,7 @@ class SetNativeRevisionTest(unittest.TestCase):
 
     def _run(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["bash", str(self.root / "scripts" / SCRIPT.name), *args],
+            [BASH, str(self.root / "scripts" / SCRIPT.name), *args],
             check=False,
             capture_output=True,
             text=True,
@@ -488,7 +494,7 @@ class SetNativeRevisionTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertIn("missing native pin site(s)", result.stderr)
-        self.assertIn(str(removed.relative_to(self.root)), result.stderr)
+        self.assertIn(removed.relative_to(self.root).as_posix(), result.stderr)
         self.assertEqual(self._snapshot(), before)
         self.assertFalse((self.root / "mpv-build.lock.json").exists())
 

@@ -13,6 +13,24 @@ import tempfile
 import unittest
 from pathlib import Path
 
+# Windows: CreateProcess resolves a bare "bash" to the System32 WSL stub
+# before it searches PATH, and the WSL distro cannot run these scripts
+# (Windows path arguments, CRLF). Resolve the MSYS bash the way
+# scripts/checks/test_run_tests.py does.
+BASH = shutil.which("bash") or "/bin/bash"
+
+
+def _msys_path(path: Path) -> str:
+    """The form MSYS bash's PATH lookup accepts: C:\\foo\\bar becomes /c/foo/bar.
+
+    A "C:/foo/bar" entry opens files but is not searched for executables, so
+    the stub dir must be converted or it loses to /usr/bin and /mingw64/bin.
+    On other platforms as_posix is already correct."""
+    posix = path.as_posix()
+    if os.name == "nt" and len(posix) > 2 and posix[1] == ":" and posix[0].isalpha():
+        return f"/{posix[0].lower()}{posix[2:]}"
+    return posix
+
 
 ROOT = Path(__file__).resolve().parents[2]
 FETCH_ENGINE = ROOT / "tvos/scripts/fetch_engine.sh"
@@ -45,10 +63,17 @@ done
 cp "$FIXTURE_ARCHIVE" "$output"
 """,
             encoding="utf-8",
+            newline="\n",
         )
         curl.chmod(curl.stat().st_mode | stat.S_IXUSR)
+        # Git-for-Windows prepends /usr/bin and /mingw64/bin to every bash
+        # PATH, so the stub dir must be re-exported from BASH_ENV (sourced by
+        # every non-interactive bash) to shadow the real curl.
+        rc = self.root / "bashrc"
+        rc.write_text(f'export PATH="{_msys_path(self.bin)}:$PATH"\n', encoding="utf-8", newline="\n")
         self.env = os.environ | {
             "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "BASH_ENV": str(rc),
             "FIXTURE_ARCHIVE": str(self.archive),
             "FLUTTER_ROOT": str(self.root / "flutter"),
             "FLUTTER_TVOS_ENGINE_CACHE": str(self.cache),
@@ -67,7 +92,7 @@ cp "$FIXTURE_ARCHIVE" "$output"
 
     def _run(self) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["bash", "tvos/scripts/fetch_engine.sh"],
+            [BASH, "tvos/scripts/fetch_engine.sh"],
             cwd=self.root,
             env=self.env,
             check=False,

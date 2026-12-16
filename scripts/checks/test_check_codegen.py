@@ -8,6 +8,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+# Windows: CreateProcess resolves a bare "bash" to the System32 WSL stub
+# before it searches PATH, and the WSL distro cannot run these scripts
+# (Windows path arguments, CRLF). Resolve the MSYS bash the way
+# scripts/checks/test_run_tests.py does.
+BASH = shutil.which("bash") or "/bin/bash"
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 GENERATED_PATHS = (
     "lib/data/ducet_order.dart",
@@ -145,7 +151,7 @@ esac
 
     def run_codegen(self, *arguments: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["bash", "scripts/codegen.sh", *arguments],
+            [BASH, "scripts/codegen.sh", *arguments],
             cwd=self.root,
             env=self.env if env is None else env,
             check=False,

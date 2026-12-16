@@ -23,6 +23,18 @@ RUN_TESTS = ROOT_DIR / "scripts" / "run_tests.sh"
 BASH = shutil.which("bash") or "/bin/bash"
 
 
+def _msys_path(path: Path) -> str:
+    """The form MSYS bash's PATH lookup accepts: C:\\foo\\bar becomes /c/foo/bar.
+
+    A "C:/foo/bar" entry opens files but is not searched for executables, so
+    the stub dir must be converted or it loses to /usr/bin and /mingw64/bin.
+    On other platforms as_posix is already correct."""
+    posix = path.as_posix()
+    if os.name == "nt" and len(posix) > 2 and posix[1] == ":" and posix[0].isalpha():
+        return f"/{posix[0].lower()}{posix[2:]}"
+    return posix
+
+
 class DetectCpusTests(unittest.TestCase):
     def detect(
         self,
@@ -43,23 +55,32 @@ class DetectCpusTests(unittest.TestCase):
 
             if nproc is not None:
                 stub = bin_dir / "nproc"
-                stub.write_text(f"#!/bin/sh\necho {nproc}\n", encoding="utf-8")
+                stub.write_text(f"#!/bin/sh\necho {nproc}\n", encoding="utf-8", newline="\n")
                 stub.chmod(0o755)
 
             if cpu_max is not None:
-                (cgroup / "cpu.max").write_text(f"{cpu_max}\n", encoding="utf-8")
+                (cgroup / "cpu.max").write_text(f"{cpu_max}\n", encoding="utf-8", newline="\n")
             if cfs_quota is not None:
-                (cgroup / "cpu" / "cpu.cfs_quota_us").write_text(f"{cfs_quota}\n", encoding="utf-8")
+                (cgroup / "cpu" / "cpu.cfs_quota_us").write_text(f"{cfs_quota}\n", encoding="utf-8", newline="\n")
             if cfs_period is not None:
-                (cgroup / "cpu" / "cpu.cfs_period_us").write_text(f"{cfs_period}\n", encoding="utf-8")
+                (cgroup / "cpu" / "cpu.cfs_period_us").write_text(f"{cfs_period}\n", encoding="utf-8", newline="\n")
 
-            # An empty PATH hides nproc/sysctl/getconf so the no-signal fallback
-            # is reachable; otherwise keep the real PATH so the stub shadows it.
-            path = f"{bin_dir}:{os.environ.get('PATH', '')}" if tools else str(bin_dir)
+            # Git-for-Windows prepends /usr/bin and /mingw64/bin to every bash
+            # PATH, so a stub dir at the front of the inherited PATH does not
+            # shadow the real tools (nproc), and a stripped PATH does not hide
+            # them either. Re-export from BASH_ENV, which every non-interactive
+            # bash sources before running anything; the empty-PATH case then
+            # really hides nproc/sysctl/getconf for the no-signal fallback.
+            rc = tmp / "bashrc"
+            rc.write_text(
+                f'export PATH="{_msys_path(bin_dir)}"{":$PATH" if tools else ""}\n',
+                encoding="utf-8",
+                newline="\n",
+            )
             environment = {
                 **os.environ,
-                "PATH": path,
                 "PLEZY_CGROUP_ROOT": str(cgroup),
+                "BASH_ENV": str(rc),
             }
             result = subprocess.run(
                 [BASH, "-c", f'source "{RUN_TESTS}"; detect_cpus'],
@@ -136,21 +157,26 @@ class RunTestsInvocationTests(unittest.TestCase):
             (cgroup / "cpu").mkdir(parents=True)
 
             flutter = bin_dir / "flutter"
-            flutter.write_text('#!/bin/sh\necho "FLUTTER $*"\n', encoding="utf-8")
+            flutter.write_text('#!/bin/sh\necho "FLUTTER $*"\n', encoding="utf-8", newline="\n")
             flutter.chmod(0o755)
             nproc = bin_dir / "nproc"
-            nproc.write_text("#!/bin/sh\necho 8\n", encoding="utf-8")
+            nproc.write_text("#!/bin/sh\necho 8\n", encoding="utf-8", newline="\n")
             nproc.chmod(0o755)
 
+            # Same stub-shadowing problem as DetectCpusTests (BASH_ENV), plus a
+            # shebang script is not a valid Win32 application for CreateProcess,
+            # so the script runs through bash rather than directly.
+            rc = tmp / "bashrc"
+            rc.write_text(f'export PATH="{_msys_path(bin_dir)}:$PATH"\n', encoding="utf-8", newline="\n")
             result = subprocess.run(
-                [str(RUN_TESTS), *arguments],
+                [BASH, str(RUN_TESTS), *arguments],
                 capture_output=True,
                 text=True,
                 check=True,
                 env={
                     **os.environ,
-                    "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
                     "PLEZY_CGROUP_ROOT": str(cgroup),
+                    "BASH_ENV": str(rc),
                 },
             )
             return result.stdout

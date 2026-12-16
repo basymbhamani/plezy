@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -8,6 +9,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKER = ROOT / "scripts" / "checks" / "check_icon_consistency.dart"
+# Windows: the SDK only ships dart as a .bat shim and an extensionless shell
+# script; CreateProcess cannot run either without resolution, so pin the
+# shutil.which result the way the other suites pin bash.
+DART = shutil.which("dart") or "dart"
 
 
 class IconConsistencyCheckerTest(unittest.TestCase):
@@ -20,7 +25,7 @@ class IconConsistencyCheckerTest(unittest.TestCase):
                 target.write_text(source, encoding="utf-8")
 
             return subprocess.run(
-                ["dart", "run", str(CHECKER), "--root", str(fixture_root)],
+                [DART, "run", str(CHECKER), "--root", str(fixture_root)],
                 cwd=ROOT,
                 check=False,
                 capture_output=True,

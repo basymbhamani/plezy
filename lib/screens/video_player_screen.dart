@@ -1284,6 +1284,24 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     _dispatchPlaybackIntent(_playOrPauseWithPlaybackIntent(currentPlayer), source: 'Android Auto');
   }
 
+  /// A tap in the car screen's skip zones ([CarAutoService] routes them here):
+  /// one configured skip step, the same seek the on-screen transport, the lock
+  /// screen and the companion remote send. A seek needs no playback intent, so
+  /// it does not change the play/pause state.
+  @override
+  void skipForwardFromCar() {
+    final currentPlayer = player;
+    if (_shuttingDown || currentPlayer == null || !_isPlayerInitialized) return;
+    _skipByConfiguredStep(forward: true);
+  }
+
+  @override
+  void skipBackwardFromCar() {
+    final currentPlayer = player;
+    if (_shuttingDown || currentPlayer == null || !_isPlayerInitialized) return;
+    _skipByConfiguredStep(forward: false);
+  }
+
   final ValueNotifier<bool> _isBuffering = ValueNotifier<bool>(false);
   final FirstFrameGate _firstFrame = FirstFrameGate();
   bool _hasFatalPlaybackError = false;
@@ -3172,7 +3190,17 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
           builder: (sheetContext) {
             final playbackFailure = _playbackFailureMessage;
             if (playbackFailure != null) {
-              return _buildPlaybackFailure(playbackFailure, onRetry: _playbackFailureRetry!);
+              // While the head unit owns the picture the phone is a remote:
+              // the failure belongs to the session the car screen drives, and
+              // the car has already worked around it — say where the video
+              // is instead of showing an error the driver never sees.
+              return ValueListenableBuilder<bool>(
+                valueListenable: CarAutoService.instance.surfaceAttachedListenable,
+                builder: (context, carAttached, _) {
+                  if (carAttached) return _buildPlayingOnCar();
+                  return _buildPlaybackFailure(playbackFailure, onRetry: _playbackFailureRetry!);
+                },
+              );
             }
             if (_isPlayerInitialized && player != null) return _buildVideoPlayer(sheetContext);
             final initializationError = _playerInitializationError;

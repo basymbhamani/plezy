@@ -35,14 +35,32 @@ object CarSurfaceBridge {
   @Volatile private var height: Int = 0
 
   /**
-   * Hooks wired by PlezyActivity while its engine lives; both fire on the main
+   * Hooks wired by PlezyActivity while its engine lives; all fire on the main
    * thread. [onSurfaceChanged] tells Dart whether the head unit is showing
    * Plezy — the player reads that to tell "backgrounded" from "playing on the
-   * car screen" — and [onTogglePlayPause] routes a tap on the car screen to
-   * Dart's transport controls.
+   * car screen" — and the transport hooks route a tap on the car screen to
+   * Dart's playback controls: the middle of the screen toggles play/pause,
+   * the outer quarters skip one configured step.
    */
   @Volatile var onSurfaceChanged: ((Boolean) -> Unit)? = null
   @Volatile var onTogglePlayPause: (() -> Unit)? = null
+  @Volatile var onSkipForward: (() -> Unit)? = null
+  @Volatile var onSkipBackward: (() -> Unit)? = null
+
+  /**
+   * Whether a video player is open to drive, announced by Dart when the open
+   * player screen registers or releases itself. [PlezyCarScreen] spends its
+   * idle template on the message that replaces the black surface until one is.
+   */
+  @Volatile var playerOpen: Boolean = false
+    set(value) {
+      if (field == value) return
+      field = value
+      onPlayerOpenChanged?.invoke(value)
+    }
+
+  /** Notified on every [playerOpen] change so the car screen re-renders. Main thread. */
+  @Volatile var onPlayerOpenChanged: ((Boolean) -> Unit)? = null
 
   /** Whether the head unit currently holds Plezy's surface. */
   val isAttached: Boolean
@@ -81,6 +99,11 @@ object CarSurfaceBridge {
   /** Called by [PlezyCarScreen] when the head unit offers its surface. Main thread. */
   fun onSurfaceAvailable(surface: Surface?, width: Int, height: Int) {
     if (surface == null || !surface.isValid) return
+    // The one place the framework's own surface geometry lands: everything
+    // the picture is rendered at starts here, and the projection scales it
+    // onto the head unit from here. Ungated on purpose — it is one line per
+    // handoff and the pixelation questions answer from it.
+    android.util.Log.i("CarSurfaceBridge", "Car surface offered: ${width}x${height}")
     this.surface = surface
     this.width = width
     this.height = height
@@ -102,5 +125,14 @@ object CarSurfaceBridge {
   /** A tap anywhere on the car screen: route it to Dart's play/pause toggle. */
   fun requestTogglePlayPause() {
     onTogglePlayPause?.invoke()
+  }
+
+  /** A tap in the car screen's skip zones: route it to Dart's seek controls. */
+  fun requestSkipForward() {
+    onSkipForward?.invoke()
+  }
+
+  fun requestSkipBackward() {
+    onSkipBackward?.invoke()
   }
 }

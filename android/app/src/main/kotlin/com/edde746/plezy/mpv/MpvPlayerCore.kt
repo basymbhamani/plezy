@@ -1734,10 +1734,42 @@ class MpvPlayerCore private constructor(
         } catch (e: CancellationException) {
           PlayerDebugLog.d(TAG) { "Canceled vo transition write" }
         } catch (e: Exception) {
-          runOnMain { failVideoOutput("VO transition", e) }
+          runOnMain {
+            if (!demoteVoTransitionToPlane("VO transition", e)) failVideoOutput("VO transition", e)
+          }
         }
       }
     }
+  }
+
+  /**
+   * The GL vo refused the switch and the car surface was the only reason to
+   * leave the plane: demote instead of condemning. The plane re-points at the
+   * car Surface, so the picture still reaches the head unit — subtitles fall
+   * back to the activity's OSD plane, which the projection cannot show — and
+   * the session survives to be driven from the car screen. When any other
+   * reason is pending (shaders, DV reshaping, tone mapping, a rejected
+   * format), the GL composite is what those need, and only a condemnation
+   * keeps it honest there.
+   *
+   * The refused switch left native on the plane with the old surfaces still
+   * attached, so there is nothing to unwind: drop the reason, re-point the
+   * arbiter, and let a refresh move the plane onto the car Surface.
+   *
+   * @return whether the session stayed alive on the video plane.
+   */
+  private fun demoteVoTransitionToPlane(reason: String, error: Exception): Boolean {
+    if (disposing) return false
+    val soleReason = synchronized(gpuVoReasons) {
+      gpuVoReasons.size == 1 && REASON_CAR_SURFACE in gpuVoReasons && carSurface?.isValid == true
+    }
+    if (!soleReason) return false
+    Log.w(TAG, "GPU vo refused with only the car surface pending ($reason): staying on the video plane", error)
+    synchronized(gpuVoReasons) { gpuVoReasons.remove(REASON_CAR_SURFACE) }
+    activeGpuVoTarget = null
+    emitLog("warn", "video-route", "gpu -> mediacodec (reasons=[], demoted after $reason: ${error.message})")
+    refreshVideoOutput("voDemote")
+    return true
   }
 
   /**
@@ -2255,7 +2287,18 @@ class MpvPlayerCore private constructor(
   }
 
   private suspend fun attachSurfaces(p: MpvPlayer, video: Surface, osd: Surface?, renderer: String? = null) {
-    val videoGeneration = if (video === placeholderSurface) 0L else videoSurfaceGeneration
+    val videoGeneration = when {
+      video === placeholderSurface -> 0L
+      // A vo switch re-attaches the Surface native already holds, and native
+      // refuses the switch unless the generation it holds matches — the bump
+      // a newer surface earned ([onCarSurfaceChanged], [surfaceCreated]) must
+      // not ride along a re-attach of the old one, or the car-surface GL
+      // switch answers -4 and condemns the session. Keep the attached
+      // generation until the newer surface is really attached.
+      renderer != null && hasAttachedSurface && video === attachedSurface && attachedVideoGeneration >= 0 ->
+        attachedVideoGeneration
+      else -> videoSurfaceGeneration
+    }
     val osdGeneration = osdSurfaceGeneration
     p.attachSurfaces(video, osd, videoGeneration, osdGeneration, renderer)
     currentCoroutineContext().ensureActive()

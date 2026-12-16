@@ -630,9 +630,13 @@ class PlezyActivity : FlutterActivity() {
     systemBarsInsetsHost = null
     cancelPendingSystemBarsHide()
     // The car screen may outlive this activity's engine; with the hooks gone
-    // its events simply stop reaching a dead messenger.
+    // its events simply stop reaching a dead messenger. The player screen
+    // dies with the engine, so the car screen's idle template comes back.
     CarSurfaceBridge.onSurfaceChanged = null
     CarSurfaceBridge.onTogglePlayPause = null
+    CarSurfaceBridge.onSkipForward = null
+    CarSurfaceBridge.onSkipBackward = null
+    CarSurfaceBridge.playerOpen = false
     carRestrictions?.release()
     carRestrictions = null
     carRestrictionsChannel = null
@@ -943,6 +947,12 @@ class PlezyActivity : FlutterActivity() {
     carAutoChannel.setMethodCallHandler { call, result ->
       when (call.method) {
         "isSurfaceAttached" -> result.success(CarSurfaceBridge.isAttached)
+        // Dart announces the open player screen so the car screen can spend
+        // its idle template on a message instead of a black surface.
+        "setPlayerOpen" -> {
+          CarSurfaceBridge.playerOpen = call.arguments as? Boolean ?: false
+          result.success(null)
+        }
         else -> result.notImplemented()
       }
     }
@@ -951,6 +961,12 @@ class PlezyActivity : FlutterActivity() {
     }
     CarSurfaceBridge.onTogglePlayPause = {
       carAutoChannel.invokeMethod("togglePlayPause", null)
+    }
+    CarSurfaceBridge.onSkipForward = {
+      carAutoChannel.invokeMethod("skipForward", null)
+    }
+    CarSurfaceBridge.onSkipBackward = {
+      carAutoChannel.invokeMethod("skipBackward", null)
     }
 
     val assistiveChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ASSISTIVE_TECHNOLOGY_CHANNEL)

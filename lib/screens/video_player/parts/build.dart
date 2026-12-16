@@ -147,6 +147,43 @@ extension _VideoPlayerBuildMethods on VideoPlayerScreenState {
     );
   }
 
+  /// The car screen's stand-in for the failure surface. While the head unit
+  /// holds the picture the phone cannot show it — the failure this replaces
+  /// belongs to the session the car screen drives, and the car has already
+  /// worked around it. Transport taps on the car screen still reach this
+  /// player; the phone stays a remote.
+  Widget _buildPlayingOnCar() {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Column(
+              mainAxisSize: .min,
+              children: [
+                const AppIcon(Symbols.smart_display_rounded, color: Colors.white70, size: 44, fill: 1),
+                const SizedBox(height: 16),
+                Text(
+                  t.messages.playingOnCar,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 16),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  t.messages.playingOnCarDetail,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white70, fontSize: 14),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _startMobileZoomGesture() {
     // Pinch-to-zoom is one of the optional touch gestures (#1810).
     if (!SettingsService.instance.read(SettingsService.gesturePinchToZoom)) return;

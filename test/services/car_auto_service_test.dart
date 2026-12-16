@@ -5,9 +5,17 @@ import 'package:plezy/services/car_auto_service.dart';
 /// A target that counts taps instead of playing a video.
 class FakeTarget implements CarPlaybackTarget {
   int toggles = 0;
+  int skipForwards = 0;
+  int skipBackwards = 0;
 
   @override
   void togglePlayPauseFromCar() => toggles++;
+
+  @override
+  void skipForwardFromCar() => skipForwards++;
+
+  @override
+  void skipBackwardFromCar() => skipBackwards++;
 }
 
 void main() {
@@ -106,6 +114,36 @@ void main() {
 
     await push('togglePlayPause');
     expect(target.toggles, 1);
+  });
+
+  test('skip-zone taps drive the registered target', () async {
+    answerWith(false);
+    CarAutoService.instance.ensureStarted();
+    await pumpEventQueue();
+
+    final target = FakeTarget();
+    CarAutoService.instance.setTarget(target);
+
+    await push('skipForward');
+    await push('skipBackward');
+    expect(target.skipForwards, 1);
+    expect(target.skipBackwards, 1);
+  });
+
+  test('the car screen hears when a player opens and closes', () async {
+    answerWith(false);
+    CarAutoService.instance.ensureStarted();
+    await pumpEventQueue();
+
+    final target = FakeTarget();
+    CarAutoService.instance.setTarget(target);
+    await pumpEventQueue();
+    expect(calls.where((call) => call == 'setPlayerOpen').length, 1,
+        reason: 'the idle template must flip as soon as the player registers');
+
+    CarAutoService.instance.clearTarget(target);
+    await pumpEventQueue();
+    expect(calls.where((call) => call == 'setPlayerOpen').length, 2);
   });
 
   test('a tap with no target is dropped, not thrown', () async {

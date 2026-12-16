@@ -8,7 +8,14 @@ import '../utils/app_logger.dart';
 
 /// What a tap on the Android Auto car screen acts on: the open video player.
 abstract class CarPlaybackTarget {
+  /// A tap in the middle of the car screen.
   void togglePlayPauseFromCar();
+
+  /// A tap in the car screen's forward skip zone.
+  void skipForwardFromCar();
+
+  /// A tap in the car screen's backward skip zone.
+  void skipBackwardFromCar();
 }
 
 /// Live Android Auto (phone projection) state, mirrored from the Android side.
@@ -58,15 +65,26 @@ class CarAutoService {
   }
 
   /// Registers the screen whose player the car screen's taps drive. One at a
-  /// time: the open video player owns video, so it owns the transport.
+  /// time: the open video player owns video, so it owns the transport. The
+  /// platform hears about it — the car screen spends its idle template on a
+  /// message while no player is open.
   void setTarget(CarPlaybackTarget? target) {
     _target = target;
+    _announcePlayerOpen(target != null);
   }
 
   /// Releases [target] only if it is still the registration — a replaced
   /// screen must not tear down its successor's registration.
   void clearTarget(CarPlaybackTarget target) {
-    if (_target == target) _target = null;
+    if (_target == target) {
+      _target = null;
+      _announcePlayerOpen(false);
+    }
+  }
+
+  void _announcePlayerOpen(bool open) {
+    if (!_isAndroid) return;
+    unawaited(channel.invokeMethod<void>('setPlayerOpen', open).catchError((_) {}));
   }
 
   /// A surface that appeared before this service started listening is not
@@ -88,6 +106,10 @@ class CarAutoService {
         _applySurfaceAttached(call.arguments == true);
       case 'togglePlayPause':
         _target?.togglePlayPauseFromCar();
+      case 'skipForward':
+        _target?.skipForwardFromCar();
+      case 'skipBackward':
+        _target?.skipBackwardFromCar();
     }
     return null;
   }

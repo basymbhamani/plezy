@@ -933,6 +933,8 @@
     "playbackCancelled": "Playback was canceled.",
     "playbackFailed": "Playback could not be started.",
     "playbackFailedDetail": "Playback could not be started: ${error}",
+    "playingOnCar": "Playing on the car screen",
+    "playingOnCarDetail": "The picture is on the head unit. Taps on the car screen control playback.",
     "audioOutputFailed": "The audio output stopped responding. Check the TV or receiver's audio connection; if other apps have no sound either, restart the device.",
     "mediaUnavailable": "This content is no longer available.",
     "errorLoadingFileInfo": "Error loading file info: ${error}",

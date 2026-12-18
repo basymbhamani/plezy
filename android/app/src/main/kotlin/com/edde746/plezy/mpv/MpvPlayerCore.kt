@@ -106,6 +106,26 @@ class MpvPlayerCore private constructor(
     private const val SURFACE_HANDOFF_TIMEOUT_MS = 2_000L
 
     /**
+     * How long each half of a vo revival ([reviveGpuVo]) waits for mpv's core
+     * loop to rebuild onto the vo it was just asked for, read from
+     * `current-vo` (mpv's live-vo name, empty while no vo is up). Bounded so a
+     * wedged core degrades to the old unheld pair instead of stalling the
+     * surface handoff; see [awaitCurrentVo].
+     */
+    private const val VO_REVIVAL_TIMEOUT_MS = 500L
+
+    /** Poll interval between `current-vo` reads while a revival waits. */
+    private const val VO_REVIVAL_POLL_INTERVAL_MS = 20L
+
+    /**
+     * How long a re-selected video track gets to bring the chain — decoder
+     * start included — up before [reviveGpuVo] falls back to the vo dance.
+     * Longer than [VO_REVIVAL_TIMEOUT_MS]: a decoder start is a MediaCodec
+     * round-trip, not a core-loop option rebuild.
+     */
+    private const val VIDEO_TRACK_REVIVAL_TIMEOUT_MS = 1_500L
+
+    /**
      * Upper bound for the `on_preloaded` decode routing. mpv holds playback
      * start until the hook is continued; past this the routing is cancelled
      * and the hook moves on.
@@ -402,6 +422,18 @@ class MpvPlayerCore private constructor(
 
   /** Whether the missing `pending-vid` property was logged; hook-serial. */
   private var pendingVidUnavailableLogged = false
+
+  /** Id of the video track the loaded file's selection landed on — the
+   * [pendingVideoTrack] resolution at open, or a revival re-select. mpv
+   * drops the track when its vo init fails, and [reviveGpuVo] re-selects
+   * this one against the re-attached surface. Validated against the current
+   * track list before use; hook-serial like the pending-vid bookkeeping. */
+  private var lastVideoTrackId: Long? = null
+
+  /** The track id [rebuildVideoOutput] parked across a running rebuild;
+   * null when nothing is parked. A parked track is not a dropped one, so
+   * [reviveGpuVo] must not re-select it inside the rebuild. */
+  private var parkedVideoTrackId: Long? = null
 
   /** mpv option -> the default it carried before the cheap render tier
    * replaced it; empty while the tier is off. See [applyRenderTier]. */
@@ -2018,6 +2050,7 @@ class MpvPlayerCore private constructor(
       Log.w(TAG, "libmpv has no pending-vid property; decode routing assumes the first video track")
     }
     val id = GpuVoPolicy.pendingVideoTrackId(vid, pendingVid, tracks.map { it.optLong("id") })
+    if (id != null) lastVideoTrackId = id
     PlayerDebugLog.d(TAG) { "Pending video track: vid=$vid pending-vid=$pendingVid -> ${id ?: "none"} of ${tracks.size}" }
     return tracks.firstOrNull { it.optLong("id") == id }
   }
@@ -2049,10 +2082,13 @@ class MpvPlayerCore private constructor(
       return
     }
     Log.i(TAG, "Parking video track $vid across the output rebuild (BigOcean AV1)")
+    val previouslyParked = parkedVideoTrackId
+    parkedVideoTrackId = vid
     writeProperty("vid", "no")
     try {
       block()
     } finally {
+      parkedVideoTrackId = previouslyParked
       writeProperty("vid", vid.toString())
       runCommand("seek", "0", "relative", "exact")
     }
@@ -2070,7 +2106,141 @@ class MpvPlayerCore private constructor(
    * the green line from #2272, back under ambient lighting (#2361).
    */
   private suspend fun handOffSurfaces(p: MpvPlayer, video: Surface, osd: Surface?) {
-    if (appliedGpuVoTarget == null) attachSurfaces(p, video, osd) else rebuildVideoOutput(p) { attachSurfaces(p, video, osd) }
+    if (appliedGpuVoTarget == null) {
+      attachSurfaces(p, video, osd)
+      return
+    }
+    val surfaceChanged = video !== attachedSurface
+    PlayerDebugLog.d(TAG) {
+      "handOffSurfaces: surfaceChanged=$surfaceChanged gpuVo=$appliedGpuVoTarget " +
+        "videoIsCar=${video === carSurface} videoValid=${video.isValid} attachedValid=${attachedSurface?.isValid}"
+    }
+    rebuildVideoOutput(p) {
+      attachSurfaces(p, video, osd)
+      // A GL vo born against a retired car surface never revives: it keeps
+      // compositing into the dead BufferQueue it initialized on, and the wid
+      // re-point above does not pull it over — leaving and returning to the
+      // head unit showed a black car screen until the stream restarted. When
+      // the surface object really changed, re-init the vo plane-and-back
+      // against the surface just attached so the picture lands on it.
+      if (surfaceChanged) {
+        appliedGpuVoTarget?.let { reviveGpuVo(p, video, osd, it) }
+      }
+    }
+  }
+
+  /**
+   * The video chain the vo revival needs, made real.
+   *
+   * mpv drops the video track when its vo init fails: the switch-away gpu vo
+   * died against the phone window, `mkv deselect track 0`, `Video: no
+   * video`, the restart completed with `video=eof`. With the chain gone
+   * there is nothing for a revived vo to render and nothing to trigger its
+   * init, so re-select the dropped track first — the chain start inits the
+   * vo against the surface just attached, the way the file's own open does.
+   * That is the revival; the dance below is the fallback, for a vo that is
+   * up but compositing into a dead window.
+   *
+   * A `vo` *property* write does not rebuild the video output. It sets the
+   * option, and mpv's core loop leaves a vo that already failed to initialize
+   * — its EGL surface died with the retired car window — dead: audio keeps
+   * playing, the car screen stays black, and the second of two writes a
+   * millisecond apart only coalesces into the first (the repro that motivated
+   * this). The switch that does rebuild is the one [applyGpuVoTarget] makes:
+   * a native attach carrying the vo, which writes `vo` through
+   * `mpv_set_option_string` (render.cpp) and so re-inits the output against
+   * the surface just attached. Revive through that path — switch to the plane
+   * and back, holding each half until `current-vo` (mpv's live-vo name, empty
+   * while no vo is up) confirms the rebuild, so the second switch is not
+   * coalesced into the first. Both waits are bounded; a refusal or timeout
+   * degrades to the dead vo the dance started from, surfaces still attached.
+   *
+   * Skipped while idle with no vo up: nothing is loaded, no vo has ever
+   * initialized, and the open's own first vo init takes the configured target
+   * against the surface just attached — there is nothing to revive. That is
+   * the head-unit seed at player construction, which used to run the dance
+   * for nothing.
+   */
+  private suspend fun reviveGpuVo(p: MpvPlayer, video: Surface, osd: Surface?, vo: String) {
+    val liveBefore = readProperty("current-vo")
+    val configuredBefore = readProperty("vo")
+    val idle = readProperty("idle-active")
+    PlayerDebugLog.d(TAG) {
+      "VO revival start: target=$vo videoIsCar=${video === carSurface} " +
+        "video=${System.identityHashCode(video)} car=${carSurface?.let { System.identityHashCode(it) }} " +
+        "configured-vo=$configuredBefore live-vo=$liveBefore idle-active=$idle " +
+        "vid=${readProperty("vid")} track=${readProperty("current-tracks/video/codec")}"
+    }
+    if (liveBefore.isNullOrEmpty() && idle == "yes") {
+      PlayerDebugLog.d(TAG) { "Skipping vo revival: idle with no vo up, the next open inits $vo itself" }
+      return
+    }
+    // A dropped chain, not a parked one: the track list still holds the
+    // track mpv deselected with the failed vo. Put it back and let the chain
+    // start bring the vo up against the surface just attached; only a chain
+    // that stays down falls through to the dance.
+    if (parkedVideoTrackId == null && videoTrackDropped(p)) {
+      val id = droppedVideoTrackId(p)
+      if (id != null) {
+        writeProperty("vid", id.toString())
+        lastVideoTrackId = id
+        PlayerDebugLog.d(TAG) { "Video track re-selected: vid=$id (dropped when the vo died)" }
+        if (awaitCurrentVo(vo, VIDEO_TRACK_REVIVAL_TIMEOUT_MS)) {
+          // The fresh decoder starts at the previous keyframe; the exact
+          // seek pins it to the running audio clock, the way the parked
+          // rebuild's re-select does.
+          runCommand("seek", "0", "relative", "exact")
+          emitLog("info", "video-route", "vo revival: video track $id re-selected, current-vo=$vo")
+          return
+        }
+        PlayerDebugLog.d(TAG) { "Track re-select did not bring $vo up; falling back to the vo dance" }
+      }
+    }
+    var planeUp = false
+    var revived = false
+    try {
+      attachSurfaces(p, video, osd, "mediacodec")
+      PlayerDebugLog.d(TAG) { "VO revival ->mediacodec: configured-vo=${readProperty("vo")} live-vo=${readProperty("current-vo")}" }
+      planeUp = awaitCurrentVo("mediacodec")
+      attachSurfaces(p, video, osd, vo)
+      PlayerDebugLog.d(TAG) { "VO revival ->$vo: configured-vo=${readProperty("vo")} live-vo=${readProperty("current-vo")}" }
+      revived = awaitCurrentVo(vo)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      // The native attach refused the vo switch (a surface generation raced
+      // the change). The surfaces stay attached and the vo stays dead — no
+      // worse than the revival never having run.
+      Log.w(TAG, "VO revival refused on the surface change", e)
+    }
+    val liveAfter = readProperty("current-vo")
+    val plane = if (planeUp) "up" else "timed out"
+    if (revived) {
+      emitLog("info", "video-route", "vo revival against reattached surface: current-vo=$liveAfter (plane $plane)")
+    } else {
+      emitLog("warn", "video-route", "vo revival against reattached surface did not land: current-vo=$liveAfter (target=$vo, plane $plane)")
+      Log.w(TAG, "GPU vo did not come back after the surface change (current-vo=$liveAfter, target=$vo, plane $plane)")
+    }
+    PlayerDebugLog.d(TAG) { "VO revival: current-vo $liveBefore -> plane=$plane -> $liveAfter (target=$vo)" }
+  }
+
+  /**
+   * Polls `current-vo` until it reads [expected] or [timeoutMs] passes
+   * (the revival's half-waits at [VO_REVIVAL_TIMEOUT_MS], the re-selected
+   * track's chain start at [VIDEO_TRACK_REVIVAL_TIMEOUT_MS]). mpv flips the
+   * property when the core loop rebuilds onto the named vo; holding on it is
+   * what separates the two halves of [reviveGpuVo] so the second write is not
+   * coalesced into the first. A disposal ends the wait early — the writes
+   * behind it are cancelled anyway.
+   */
+  private suspend fun awaitCurrentVo(expected: String, timeoutMs: Long = VO_REVIVAL_TIMEOUT_MS): Boolean {
+    val deadline = SystemClock.elapsedRealtime() + timeoutMs
+    while (SystemClock.elapsedRealtime() < deadline) {
+      if (disposing) return false
+      if (readProperty("current-vo") == expected) return true
+      delay(VO_REVIVAL_POLL_INTERVAL_MS)
+    }
+    return readProperty("current-vo") == expected
   }
 
   private suspend fun needsParkedRebuild(p: MpvPlayer): Boolean {
@@ -2161,6 +2331,33 @@ class MpvPlayerCore private constructor(
       Log.w(TAG, "Failed to parse track-list", e)
       emptyList()
     }
+  }
+
+  /**
+   * Whether the loaded file has a video track mpv is not showing: the track
+   * list still holds it after mpv deselects the chain of a failed vo init
+   * (`Video: no video`, `vid=no`), which is the dropped state [reviveGpuVo]
+   * re-selects. Audio-only files and files whose chain never started answer
+   * false.
+   */
+  private suspend fun videoTrackDropped(p: MpvPlayer): Boolean {
+    if (!readProperty("current-tracks/video/codec").isNullOrEmpty()) return false
+    return videoTracks(p).isNotEmpty()
+  }
+
+  /**
+   * The track to re-select for a dropped chain: the id the file's own
+   * selection landed on ([lastVideoTrackId]) while it is still in the list,
+   * else the fork's precomputed default (`pending-vid`), else the first
+   * video track. Null only when the list itself is empty.
+   */
+  private suspend fun droppedVideoTrackId(p: MpvPlayer): Long? {
+    val tracks = videoTracks(p)
+    if (tracks.isEmpty()) return null
+    val ids = tracks.map { it.optLong("id") }
+    lastVideoTrackId?.let { if (it in ids) return it }
+    p.getString("pending-vid")?.toLongOrNull()?.let { if (it in ids) return it }
+    return tracks.first().optLong("id")
   }
 
   /**
@@ -2281,11 +2478,6 @@ class MpvPlayerCore private constructor(
 
   private fun isCurrentVideoOutputEpoch(epoch: Long): Boolean = !disposing && videoOutputFailure == null && epoch == videoOutputEpoch
 
-  private fun isVideoOutputRefreshCurrent(epoch: Long): Boolean {
-    if (!isCurrentVideoOutputEpoch(epoch)) return false
-    return hasAttachedRealSurface()
-  }
-
   private suspend fun attachSurfaces(p: MpvPlayer, video: Surface, osd: Surface?, renderer: String? = null) {
     val videoGeneration = when {
       video === placeholderSurface -> 0L
@@ -2332,28 +2524,41 @@ class MpvPlayerCore private constructor(
     pendingVideoOutputRefreshJob = launchMpvWrite("video output refresh") {
       try {
         videoOutputMutex.withLock {
-          if (!isCurrentVideoOutputEpoch(refreshEpoch)) {
-            PlayerDebugLog.d(TAG) { "Skipping stale MPV video output refresh ($reason, epoch=$refreshEpoch)" }
-            return@withLock
-          }
-          if (!surface.isValid) {
+          if (disposing || videoOutputFailure != null) return@withLock
+          // Re-resolve inside the lock instead of trusting the scheduling-time
+          // capture: a burst of surface events — the activity's SurfaceView
+          // being created and resized while the head unit offers its car
+          // surface — can supersede this refresh before it runs. A job that
+          // attaches the surface it captured at scheduling time leaves the
+          // picture on the wrong one; that is the black car screen, the video
+          // rendering to the phone's hidden SurfaceView while the head unit
+          // waits. The candidate at run time owns the picture; [needsAttach]
+          // dedupes the work across jobs.
+          val target = currentCandidateSurface()?.takeIf { it.isValid }
+          if (target == null) {
             videoOutputRestoring = true
-            PlayerDebugLog.d(TAG) { "Skipping MPV video output refresh with invalid surface ($reason, epoch=$refreshEpoch)" }
+            PlayerDebugLog.d(TAG) { "Skipping MPV video output refresh, the surface died before it ran ($reason)" }
             return@withLock
           }
 
           val osd = pendingOsdSurface?.takeIf { usesMediaCodecVo && appliedGpuVoTarget == null && it.isValid }
           val needsAttach = !hasAttachedSurface ||
-            attachedSurface !== surface ||
+            attachedSurface !== target ||
             osd !== attachedOsdSurface ||
             attachedVideoGeneration != videoSurfaceGeneration ||
             attachedOsdGeneration != osdSurfaceGeneration
+          if (!needsAttach && !isCurrentVideoOutputEpoch(refreshEpoch)) {
+            // Superseded with nothing left to attach: whatever superseded it
+            // owns the picture and the steps below run after this job.
+            PlayerDebugLog.d(TAG) { "Skipping superseded MPV video output refresh ($reason, epoch=$refreshEpoch)" }
+            return@withLock
+          }
           val wasAttachedToPlaceholder = attachedToPlaceholder
           val wasPausedForSurfaceLoss = pausedForSurfaceLoss
           if (needsAttach) {
-            handOffSurfaces(p, surface, osd)
+            handOffSurfaces(p, target, osd)
             attachedOsdSurface = osd
-            attachedSurface = surface
+            attachedSurface = target
             hasAttachedSurface = true
             attachedToPlaceholder = false
             PlayerDebugLog.d(TAG) { "refreshVideoOutput($reason): attached surface" }
@@ -2361,16 +2566,7 @@ class MpvPlayerCore private constructor(
             PlayerDebugLog.d(TAG) { "refreshVideoOutput($reason): surface already attached, refreshing surface state" }
           }
           syncSurfaceFrameRateVote()
-
-          if (!isVideoOutputRefreshCurrent(refreshEpoch)) {
-            PlayerDebugLog.d(TAG) { "Skipping stale MPV video output refresh after attach ($reason, epoch=$refreshEpoch)" }
-            return@withLock
-          }
           applySurfaceSizeInternal(p, force = true)
-          if (!isVideoOutputRefreshCurrent(refreshEpoch)) {
-            PlayerDebugLog.d(TAG) { "Skipping stale MPV video output refresh after surface size ($reason, epoch=$refreshEpoch)" }
-            return@withLock
-          }
           applyVideoRectLayout(force = needsAttach)
           videoOutputRestoring = false
           applyDeferredResumeIfNeeded(p, reason)

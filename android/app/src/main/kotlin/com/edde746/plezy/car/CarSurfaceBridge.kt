@@ -1,6 +1,7 @@
 package com.edde746.plezy.car
 
 import android.view.Surface
+import androidx.car.app.SurfaceCallback
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -33,6 +34,15 @@ object CarSurfaceBridge {
   @Volatile private var surface: Surface? = null
   @Volatile private var width: Int = 0
   @Volatile private var height: Int = 0
+
+  /**
+   * The [SurfaceCallback] instance the host currently holds for this process, tracked so a screen
+   * that is torn down under a newer session's screen does not clear the newer registration. The
+   * host keeps whatever [androidx.car.app.AppManager.setSurfaceCallback] last handed it, and a
+   * stale teardown arriving after the next session's registration would otherwise unregister the
+   * live callback and leave the head unit's surface undispatched for the whole session.
+   */
+  @Volatile var hostCallback: SurfaceCallback? = null
 
   /**
    * Hooks wired by PlezyActivity while its engine lives; all fire on the main

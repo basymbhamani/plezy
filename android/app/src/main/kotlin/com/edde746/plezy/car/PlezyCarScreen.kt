@@ -3,6 +3,10 @@ package com.edde746.plezy.car
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import androidx.car.app.AppManager
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
@@ -42,22 +46,97 @@ class PlezyCarScreen(carContext: CarContext) : Screen(carContext), DefaultLifecy
   private companion object {
     /** How much of the screen's width each skip zone covers; the rest toggles. */
     const val SKIP_ZONE_FRACTION = 0.25f
+
+    const val TAG = "PlezyCarScreen"
+
+    /**
+     * How long after the session resumes to wait for the head unit's surface handoff before
+     * re-asserting the registration. The warm flow (app already running when the car screen
+     * opens) creates the surface holder and dispatches it in one tight window while the session
+     * is still being set up; if the handoff is missed there, an in-place template change never
+     * recreates the surface, so the session would sit without a picture forever. This delay is
+     * past that window and well under a frame the driver would notice.
+     */
+    const val SURFACE_WATCHDOG_MS = 700L
   }
 
   /** This screen's registration as the idle-template listener; replaced by the next session. */
   private val onPlayerOpenChanged = { _: Boolean -> invalidate() }
 
+  /** Dedup state for the host's area-change logging; the template is static, repeats are noise. */
+  private var lastVisibleArea: Rect? = null
+  private var lastStableArea: Rect? = null
+
+  private val handler = Handler(Looper.getMainLooper())
+
+  /**
+   * Warm-flow recovery: the head unit creates the template's surface holder and dispatches it to
+   * the registered callback in one tight window while the session is still being set up. When the
+   * app was already running, that window can close before the handoff lands — and an in-place
+   * template change (idle message to video surface) never recreates the holder, so there is no
+   * second dispatch and the session sits without a picture forever. Re-asserting the registration
+   * after the session is up gives the host a fresh callback to dispatch against.
+   */
+  private val surfaceWatchdog = Runnable {
+    if (CarSurfaceBridge.isAttached) {
+      Log.i(TAG, "surface watchdog: host surface already attached, nothing to do")
+      return@Runnable
+    }
+    Log.i(
+      TAG,
+      "surface watchdog: no surface ${SURFACE_WATCHDOG_MS}ms after resume — " +
+        "re-asserting registration and invalidating"
+    )
+    registerSurfaceCallback()
+    invalidate()
+  }
+
+  /**
+   * Hands this screen's callback to the host and tracks it on the bridge, so a screen torn down
+   * under a newer session's screen does not unregister the newer registration (the host keeps
+   * whatever [AppManager.setSurfaceCallback] last handed it).
+   */
+  private fun registerSurfaceCallback() {
+    carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback)
+    CarSurfaceBridge.hostCallback = surfaceCallback
+    Log.i(TAG, "surface callback registered with host")
+  }
+
   private val surfaceCallback = object : SurfaceCallback {
     override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
+      val surface = surfaceContainer.surface
+      // Logged before the bridge's validity gate so a dispatch with a dead surface is
+      // distinguishable from a dispatch that never arrived at all.
+      Log.i(
+        TAG,
+        "host onSurfaceAvailable: surfaceValid=${surface?.isValid} " +
+          "${surfaceContainer.width}x${surfaceContainer.height}"
+      )
       CarSurfaceBridge.onSurfaceAvailable(
-        surfaceContainer.surface,
+        surface,
         surfaceContainer.width,
         surfaceContainer.height
       )
     }
 
     override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
+      Log.i(TAG, "host onSurfaceDestroyed")
       CarSurfaceBridge.onSurfaceDestroyed()
+    }
+
+    override fun onVisibleAreaChanged(visibleArea: Rect) {
+      // Proof the host holds a live callback even when the surface handoff itself is missed.
+      if (visibleArea != lastVisibleArea) {
+        lastVisibleArea = Rect(visibleArea)
+        Log.i(TAG, "host onVisibleAreaChanged: $visibleArea")
+      }
+    }
+
+    override fun onStableAreaChanged(stableArea: Rect) {
+      if (stableArea != lastStableArea) {
+        lastStableArea = Rect(stableArea)
+        Log.i(TAG, "host onStableAreaChanged: $stableArea")
+      }
     }
 
     override fun onClick(x: Float, y: Float) {
@@ -79,7 +158,8 @@ class PlezyCarScreen(carContext: CarContext) : Screen(carContext), DefaultLifecy
   }
 
   override fun onCreate(owner: LifecycleOwner) {
-    carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback)
+    Log.i(TAG, "screen onCreate: hasDartHooks=${CarSurfaceBridge.hasDartHooks}")
+    registerSurfaceCallback()
     // A session can be created on a cold phone — the head unit's app tap may
     // reach only the service, leaving no engine (and no player) to feed the
     // surface. Launch the app's own activity then; singleTop reuses the
@@ -103,11 +183,43 @@ class PlezyCarScreen(carContext: CarContext) : Screen(carContext), DefaultLifecy
     }
   }
 
+  override fun onStart(owner: LifecycleOwner) {
+    Log.i(TAG, "screen onStart")
+  }
+
+  override fun onResume(owner: LifecycleOwner) {
+    Log.i(TAG, "screen onResume: surfaceAttached=${CarSurfaceBridge.isAttached}")
+    handler.removeCallbacks(surfaceWatchdog)
+    if (!CarSurfaceBridge.isAttached) {
+      handler.postDelayed(surfaceWatchdog, SURFACE_WATCHDOG_MS)
+    }
+  }
+
+  override fun onPause(owner: LifecycleOwner) {
+    Log.i(TAG, "screen onPause")
+    handler.removeCallbacks(surfaceWatchdog)
+  }
+
+  override fun onStop(owner: LifecycleOwner) {
+    Log.i(TAG, "screen onStop")
+    handler.removeCallbacks(surfaceWatchdog)
+  }
+
   override fun onDestroy(owner: LifecycleOwner) {
-    // The host may not fire onSurfaceDestroyed for a screen that is torn down
-    // under it; the bridge is idempotent, so clearing both is safe.
-    carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)
-    CarSurfaceBridge.onSurfaceDestroyed()
+    Log.i(TAG, "screen onDestroy")
+    handler.removeCallbacks(surfaceWatchdog)
+    // Only unregister if this screen's callback is still the one the host holds: a session torn
+    // down under a newer session's screen must not clear the newer registration, or the head
+    // unit's surface goes undispatched for the rest of the newer session.
+    if (CarSurfaceBridge.hostCallback === surfaceCallback) {
+      // The host may not fire onSurfaceDestroyed for a screen that is torn down under it; the
+      // bridge is idempotent, so clearing both is safe.
+      carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)
+      CarSurfaceBridge.hostCallback = null
+      CarSurfaceBridge.onSurfaceDestroyed()
+    } else {
+      Log.i(TAG, "screen onDestroy: newer screen owns the host callback; leaving it in place")
+    }
     if (CarSurfaceBridge.onPlayerOpenChanged === onPlayerOpenChanged) {
       CarSurfaceBridge.onPlayerOpenChanged = null
     }

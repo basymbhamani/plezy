@@ -634,7 +634,12 @@ class SettingsService extends BaseSharedPreferencesService {
   static const String defaultIntroPattern = PlaybackExtras.defaultIntroPattern;
   static const String defaultCreditsPattern = PlaybackExtras.defaultCreditsPattern;
 
-  static const enableDebugLogging = BoolPref('enable_debug_logging', onWrite: setLoggerLevel);
+  /// Debug builds default this on: the verbose logger, mpv's `msg-level`
+  /// and the players' Kotlin-side trace gate all follow it, so a device
+  /// repro arrives with its diagnostics already open. A stored toggle wins
+  /// once the user flips it either way.
+  static const enableDebugLogging =
+      BoolPref('enable_debug_logging', defaultValue: kDebugMode, onWrite: setLoggerLevel);
   static const crashReporting = BoolPref('crash_reporting', defaultValue: true);
   static const enableHardwareDecoding = BoolPref('enable_hardware_decoding', defaultValue: true);
   static const enableHDR = BoolPref('enable_hdr', defaultValue: true);

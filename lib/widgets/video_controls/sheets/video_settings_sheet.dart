@@ -20,6 +20,7 @@ import '../../../media/playback_rate.dart';
 import '../../../mpv/mpv.dart';
 import '../../../mpv/player/player_native.dart';
 import '../../../providers/shader_provider.dart';
+import '../../../screens/settings/subtitle_styling_screen.dart';
 import '../../../services/file_picker_service.dart';
 import '../../../services/scoped_player_prefs.dart';
 import '../../../services/settings_service.dart';
@@ -880,6 +881,17 @@ class _VideoSettingsSheetState extends State<VideoSettingsSheet> {
           valueText: formatSyncOffset(_subtitleSyncOffset.toDouble()),
           isHighlighted: _subtitleSyncOffset != 0,
           onTap: () => _openSyncBar(isSubtitle: true),
+        ),
+
+        // Subtitle styling lives on its own screen; the player's sheet links
+        // to it so size, colors, and placement are one tap from playing.
+        _SettingsMenuItem(
+          icon: Symbols.format_size_rounded,
+          title: t.screens.subtitleStyling,
+          valueText: '${SettingsService.instance.read(SettingsService.subtitleFontSize)}',
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => const SubtitleStylingScreen()),
+          ),
         ),
 
         if (_supportsHdrControl)

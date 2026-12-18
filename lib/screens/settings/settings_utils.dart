@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import '../../focus/focusable_slider.dart';
 import '../../focus/focusable_text_field.dart';
 import '../../focus/input_mode_tracker.dart';
 import '../../i18n/strings.g.dart';
@@ -169,6 +170,10 @@ class _SettingsInputDialogState extends State<_SettingsInputDialog> {
     return AlertDialog(
       title: Text(widget.title),
       content: widget.contentBuilder(context, context, setState, _saveFocusNode),
+      // The keyboard squeezes a landscape dialog until its fixed title and
+      // action rows overflow (31 px on the old text-field dialogs); a
+      // scrollable content viewport absorbs the squeeze instead.
+      scrollable: true,
       actions: [
         ...?widget.leadingActionsBuilder?.call(context, setState),
         DialogActionButton(onPressed: () => _popDialogIfCurrent(context), label: t.common.cancel),
@@ -315,6 +320,76 @@ void showNumericInputDialog({
       onSave: onSave,
     );
   }
+}
+
+/// Numeric input as a slider with a live value readout. Every drag step
+/// writes through [onSave], so backends that apply settings live preview the
+/// change mid-drag; the dialog's buttons only close it — the value is already
+/// applied, the same contract as the player's sync bar. Works on touch and
+/// D-pad alike: [FocusableSlider] takes arrow keys in keyboard mode.
+void showNumericSliderDialog({
+  required BuildContext context,
+  required String title,
+  required int min,
+  required int max,
+  required int currentValue,
+  required String Function(int value) valueFormatter,
+  required Future<void> Function(int value) onSave,
+}) {
+  var value = currentValue.clamp(min, max);
+
+  _showSettingsInputDialog(
+    context: context,
+    title: title,
+    contentBuilder: (_, contentContext, setDialogState, saveFocusNode) {
+      return Column(
+        mainAxisSize: .min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 4),
+            child: Text(
+              valueFormatter(value),
+              style: Theme.of(contentContext).textTheme.headlineSmall?.copyWith(fontWeight: .w600),
+            ),
+          ),
+          SliderTheme(
+            data: SliderTheme.of(contentContext).copyWith(tickMarkShape: SliderTickMarkShape.noTickMark),
+            child: FocusableSlider(
+              value: value.toDouble(),
+              min: min.toDouble(),
+              max: max.toDouble(),
+              divisions: max - min,
+              autofocus: true,
+              activeColor: Theme.of(contentContext).colorScheme.primary,
+              inactiveColor: Theme.of(contentContext).colorScheme.outlineVariant,
+              onSelect: () => saveFocusNode.requestFocus(),
+              onChanged: (next) {
+                final stepped = next.round();
+                if (stepped == value) return;
+                setDialogState(() => value = stepped);
+                onSave(stepped);
+              },
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 4, bottom: 8),
+            child: Text(
+              '$min – $max',
+              style: Theme.of(contentContext).textTheme.bodySmall?.copyWith(
+                color: Theme.of(contentContext).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+    onSave: (_) async {
+      // Persistence boundary: the drag already wrote every step, this lands
+      // the final one even if a mid-drag write failed.
+      await onSave(value);
+      return true;
+    },
+  );
 }
 
 void _showNumericInputDialogTV({

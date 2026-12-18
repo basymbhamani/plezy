@@ -181,6 +181,54 @@ class SettingNumberTile extends StatelessWidget {
   }
 }
 
+/// ListTile that opens [showNumericSliderDialog] and writes back. The dialog
+/// writes on every drag step, so live-applying backends preview mid-drag;
+/// the row's subtitle always reflects the stored value.
+class SettingSliderTile extends StatelessWidget {
+  final Pref<int> pref;
+  final IconData icon;
+  final String title;
+  final String Function(int) subtitleBuilder;
+
+  /// Formats the dialog's live value readout. Defaults to the plain number;
+  /// pass the same formatter as [subtitleBuilder] for suffixed values.
+  final String Function(int)? valueFormatter;
+  final FutureOr<void> Function(int)? onAfterWrite;
+
+  const SettingSliderTile({
+    super.key,
+    required this.pref,
+    required this.icon,
+    required this.title,
+    required this.subtitleBuilder,
+    this.valueFormatter,
+    this.onAfterWrite,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final bounds = SettingsService.numericBounds(pref);
+    if (bounds == null) throw StateError('A slider setting must declare its bounds');
+    return ValueListenableBuilder<int>(
+      valueListenable: SettingsService.instance.listenable(pref),
+      builder: (_, value, _) => _SettingRow(
+        icon: icon,
+        title: title,
+        subtitle: Text(subtitleBuilder(value)),
+        onTap: () => showNumericSliderDialog(
+          context: context,
+          title: title,
+          min: bounds.$1.toInt(),
+          max: bounds.$2.toInt(),
+          currentValue: value,
+          valueFormatter: valueFormatter ?? (v) => '$v',
+          onSave: (v) => _writeAndNotify(context, pref, v, onAfterWrite),
+        ),
+      ),
+    );
+  }
+}
+
 /// ListTile that opens [showSelectionDialog] and writes the chosen value.
 class SettingSelectionTile<T> extends StatelessWidget {
   final Pref<T> pref;

@@ -697,8 +697,26 @@ extension _VideoPlayerOpenMethods on VideoPlayerScreenState {
   /// configured-backend signal as track_controls/video_settings_sheet; the
   /// Android mpv fallback keeps playerType 'exoplayer' and still receives the
   /// call, exactly as before.
+  /// Re-apply hook: the styling prefs written from the player's settings
+  /// sheet push the style to the native layer mid-playback. The listenable
+  /// itself lives on the state ([_subtitleStyleListen]).
+  void _onSubtitleStyleChanged() {
+    final currentPlayer = player;
+    if (mounted && currentPlayer != null) {
+      _applyNativeSubtitleStyle(currentPlayer, SettingsService.instance);
+    }
+  }
+
   Future<void> _applyNativeSubtitleStyle(Player player, SettingsService settingsService) async {
-    if (player.playerType != 'exoplayer') return;
+    if (player.playerType != 'exoplayer') {
+      // The mpv backend styles through its own properties. The size setting
+      // maps onto sub-scale around the 38 default, so one setting means the
+      // same thing on both backends — including the car screen's GL
+      // composite, where ExoPlayer's overlay never runs.
+      final scale = (settingsService.read(SettingsService.subtitleFontSize).toDouble() / 38.0).clamp(0.3, 2.5);
+      await player.setProperty('sub-scale', scale.toString());
+      return;
+    }
     await player.setSubtitleStyle(
       fontSize: settingsService.read(SettingsService.subtitleFontSize).toDouble(),
       textColor: settingsService.read(SettingsService.subtitleTextColor),

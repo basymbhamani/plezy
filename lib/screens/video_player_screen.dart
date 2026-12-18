@@ -1421,6 +1421,9 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
 
   late final PlayerNavigationCoordinator _playerNavigationCoordinator;
 
+  /// Live re-apply handle for subtitle styling; registered in [initState].
+  Listenable? _subtitleStyleListen;
+
   @override
   void initState() {
     super.initState();
@@ -1435,6 +1438,21 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     CarAutoService.instance
       ..ensureStarted()
       ..setTarget(this);
+    // Subtitle styling re-applies live: the player's settings sheet writes
+    // these prefs while a file is playing, on every backend.
+    _subtitleStyleListen = SettingsService.instance.listenableOfAll([
+      SettingsService.subtitleFontSize,
+      SettingsService.subtitleTextColor,
+      SettingsService.subtitleBorderSize,
+      SettingsService.subtitleBorderColor,
+      SettingsService.subtitleBackgroundColor,
+      SettingsService.subtitleBackgroundOpacity,
+      SettingsService.subtitlePosition,
+      SettingsService.subtitleBold,
+      SettingsService.subtitleItalic,
+      SettingsService.subtitleAnchorToScreen,
+    ]);
+    _subtitleStyleListen!.addListener(_onSubtitleStyleChanged);
     SleepTimerService().bindPlayback(
       owner: this,
       onComplete: () {
@@ -2520,6 +2538,7 @@ class VideoPlayerScreenState extends State<VideoPlayerScreen>
     _frameRate.dispose();
     WidgetsBinding.instance.removeObserver(this);
     CarUxRestrictionsService.instance.listenable.removeListener(_handleCarRestrictionsChanged);
+    _subtitleStyleListen?.removeListener(_onSubtitleStyleChanged);
 
     _transitionGate.completeIdleWaiters();
 

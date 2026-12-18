@@ -85,26 +85,23 @@ class SubtitleStylingScreen extends StatelessWidget {
                   SubtitleRenderResolution.quarter,
                 ].map((v) => DialogOption(value: v, title: _renderResolutionLabel(v))).toList(),
               ),
-            SettingNumberTile(
+            SettingSliderTile(
               pref: SettingsService.subtitleFontSize,
               icon: Symbols.format_size_rounded,
               title: t.subtitlingStyling.fontSize,
               subtitleBuilder: (v) => '$v',
-              labelText: t.subtitlingStyling.fontSize,
-              suffixText: '',
             ),
             SettingColorTile(
               pref: SettingsService.subtitleTextColor,
               icon: Symbols.format_color_text_rounded,
               title: t.subtitlingStyling.textColor,
             ),
-            SettingNumberTile(
+            SettingSliderTile(
               pref: SettingsService.subtitlePosition,
               icon: Symbols.vertical_align_bottom_rounded,
               title: t.subtitlingStyling.position,
               subtitleBuilder: _formatPosition,
-              labelText: t.subtitlingStyling.position,
-              suffixText: '%',
+              valueFormatter: _formatPosition,
             ),
             if (!exoActive)
               SettingSwitchTile(
@@ -136,13 +133,11 @@ class SubtitleStylingScreen extends StatelessWidget {
         SettingsGroup(
           title: t.subtitlingStyling.border,
           children: [
-            SettingNumberTile(
+            SettingSliderTile(
               pref: SettingsService.subtitleBorderSize,
               icon: Symbols.border_style_rounded,
               title: t.subtitlingStyling.borderSize,
               subtitleBuilder: (v) => '$v',
-              labelText: t.subtitlingStyling.borderSize,
-              suffixText: '',
             ),
             SettingColorTile(
               pref: SettingsService.subtitleBorderColor,
@@ -155,13 +150,12 @@ class SubtitleStylingScreen extends StatelessWidget {
         SettingsGroup(
           title: t.subtitlingStyling.background,
           children: [
-            SettingNumberTile(
+            SettingSliderTile(
               pref: SettingsService.subtitleBackgroundOpacity,
               icon: Symbols.opacity_rounded,
               title: t.subtitlingStyling.backgroundOpacity,
               subtitleBuilder: (v) => '$v%',
-              labelText: t.subtitlingStyling.backgroundOpacity,
-              suffixText: '%',
+              valueFormatter: (v) => '$v%',
             ),
             SettingColorTile(
               pref: SettingsService.subtitleBackgroundColor,
